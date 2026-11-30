@@ -1,0 +1,15 @@
+spring:
+  application:
+    name: spring-data-scrolling-demo
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  mvc:
+    problemdetails:
+      enabled: true
+
+# Demo only: print SQL so you can compare keyset, offset, Page and Slice queries.
+logging:
+  level:
+    org.hibernate.SQL: debug
