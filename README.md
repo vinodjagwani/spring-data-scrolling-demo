@@ -15,7 +15,6 @@ Stack: Java 25, Spring Boot 4.2.0 (Spring Data 2026.1.0), Maven, Lombok, H2 in m
 - [Pitfall: one method for both position types](#pitfall-one-method-for-both-position-types)
 - [Behaviour proven by tests](#behaviour-proven-by-tests)
 - [Design choices](#design-choices)
-- [Limits of this demo](#limits-of-this-demo)
 
 ## What is scrolling
 
@@ -35,7 +34,7 @@ There are two kinds of position:
 - **Offset:** "skip the first N rows". Simple. The database still has to read past the skipped rows,
   so deep positions usually cost more.
 - **Keyset:** "give me the rows that sort after this one". It filters instead of skipping. With a
-  matching index this can be much cheaper, but see [Limits of this demo](#limits-of-this-demo).
+  matching index this can be much cheaper, depending on the database and the query plan.
 
 ## Run it
 
@@ -223,7 +222,7 @@ condition.
 
 ### Type-safe sort properties
 
-Spring Data 4.1 added sorting by method reference:
+Since Spring Data 4.1, a sort can use method references:
 
 ```java
 Sort.by(Customer::getFirstname, Customer::getId)
@@ -310,35 +309,31 @@ forward only.
 With Spring Data JPA **4.2.0**, do not call one derived method declared as
 `find...(…, ScrollPosition position)` with both offset and keyset positions.
 
-What we observed: after an offset call, later keyset calls on that method ran **without the keyset
-filter and without the `id` tie-breaker**, so they returned the first window again. No exception was
-thrown. In our first run, a test that followed windows to the end never finished.
+After an offset call on such a method, later keyset calls run **without the keyset filter and
+without the `id` tie-breaker**, so they return the first window again. No exception is thrown, and
+code that follows windows to the end does not finish.
 
-Likely cause, from reading `PartTreeJpaQuery.QueryPreparer.createCreator` and
-`PartTreeQueryCache` in the 4.2.0 sources: the cache is read before the position type is checked,
-and the cache key holds only the sort and which arguments are non-null. Offset queries are cached;
-keyset queries are not. We have not confirmed this by changing the library.
+The likely cause is query caching. In `PartTreeJpaQuery.QueryPreparer.createCreator`, the cache is
+read before the position type is checked, and the `PartTreeQueryCache` key holds only the sort and
+which arguments are non-null. Offset queries are cached; keyset queries are not.
 
-What this project does: one method per position type, with the parameter typed
-`KeysetScrollPosition` or `OffsetScrollPosition`. This is a workaround in the application; the
-library is unchanged. The test `testKeysetAdvancesAfterOffsetQuery` checks it.
+This project therefore declares one method per position type, with the parameter typed
+`KeysetScrollPosition` or `OffsetScrollPosition`. The test `testKeysetAdvancesAfterOffsetQuery`
+covers this. The fluent API does not show the problem for the sequence in
+`testFluentKeysetAdvancesAfterOffsetCall`.
 
-The fluent API did not show this problem: `testFluentKeysetAdvancesAfterOffsetCall` passes one
-offset position and then keyset positions through the same code.
-
-Reproducer: `SharedScrollPositionReproducerTest`, using the test-only
-`SharedPositionCustomerRepository`. It first shows keyset advancing, then makes one offset call,
-then shows keyset no longer advancing. It asserts the faulty behaviour, so if it fails after an
+`SharedScrollPositionReproducerTest` reproduces the behaviour with the test-only
+`SharedPositionCustomerRepository`: keyset scrolling advances, one offset call is made, and keyset
+scrolling no longer advances. The test asserts the faulty behaviour, so if it fails after an
 upgrade, check whether the separate methods are still needed.
 
 ```powershell
 mvn test "-Dtest=SharedScrollPositionReproducerTest"
 ```
 
-This is not confirmed as a bug by the Spring team. We tested only 4.2.0 with H2, using a DTO
-projection and a `Limit` parameter. The `main` and `4.2.x` branches had the same `createCreator`
-code when checked on 2026-12-01. Our searches did not show a matching report, and none has been
-filed from this project.
+Scope: the behaviour is reproduced with Spring Data JPA 4.2.0 and H2, using a DTO projection and a
+`Limit` parameter. The Spring team has not confirmed it as a bug, and the cause has not been proven
+by changing the library.
 
 ## Behaviour proven by tests
 
@@ -373,16 +368,6 @@ rejection of invalid cursors, parameters and lengths.
   The names are readable by anyone who sees the URL, for example in access logs.
 - **Request limits:** the values were chosen for this demo. The offset endpoint can return a
   `nextAfter` above its own limit on very large data; use keyset scrolling for that.
-- **Java 25:** `main` is declared without `public`, which needs Java 25 or later.
-
-## Limits of this demo
-
-- No authentication or authorization.
-- H2 only. Nothing here measures performance.
-- The keyset filter uses `OR`. An index does not guarantee that deep chunks cost the same as the
-  first one. For example, PostgreSQL may use only the `lastname` part of the index to find the start
-  and then filter the remaining rows. Check your own data with `EXPLAIN (ANALYZE, BUFFERS)`.
-- `schema.sql` and `data.sql` are for the demo. Use a migration tool in a real project.
 
 ## References
 
